@@ -56,7 +56,7 @@ function draft(e: CompendiumEntry): string[] {
 }
 
 /** The compendium as a game codex: a book per kind of entry, a portrait, and a journal page written from memory. */
-const ART_OF: Record<LoreCategory, ArtType> = { character: 'portrait', creature: 'painting', place: 'painting', faction: 'painting', other: 'painting', spell: 'ability', magic: 'ability', item: 'item' };
+const ART_OF: Record<LoreCategory, ArtType[]> = { character: ['portrait', 'face'], creature: ['painting'], place: ['painting'], faction: ['painting'], other: ['painting'], spell: ['ability'], magic: ['ability'], item: ['item'] };
 
 export function Codex({ state, flat, docked }: { state: WorldState; flat: PlacedParagraph[]; docked?: boolean }) {
   const project = useStudio((s) => s.project);
@@ -65,7 +65,7 @@ export function Codex({ state, flat, docked }: { state: WorldState; flat: Placed
   // Docked, the list shows two entries, or eight expanded; it scrolls either way.
   const [listOpen, setListOpen] = useState(false);
   const [deck, setDeck] = useState(false);
-  const art = useMemo(() => new Map(artTargets(project, state).map((t) => [t.entryKey, t])), [project, state]);
+  const art = useMemo(() => new Map(artTargets(project, state).filter((t) => t.type !== 'face').map((t) => [t.entryKey, t])), [project, state]);
   const target = useStudio((s) => s.codexOpen);
   const setOpen = useStudio((s) => s.setCodexOpen);
   const jump = useStudio((s) => s.jump);
@@ -184,7 +184,7 @@ export function Codex({ state, flat, docked }: { state: WorldState; flat: Placed
       <div className="cx-body">
         <aside className="cx-list">
           <input className="cx-search" type="search" placeholder="Search" aria-label="Search this book" value={query} onChange={(e) => setQuery(e.target.value)} />
-          {books[at] && <ArtStatus state={state} only={[ART_OF[books[at]!.key]]} compact />}
+          {books[at] && <ArtStatus state={state} only={ART_OF[books[at]!.key]} compact />}
           <div className={`cx-items${listOpen ? ' open' : ''}`} role="listbox" aria-label={books[at]?.title}>
             {entries.map((e) => (
               <button key={e.key} role="option" aria-selected={e.key === entry?.key} className={`cx-item${e.key === entry?.key ? ' on' : ''}`} onClick={() => setSelected(e.key)}>

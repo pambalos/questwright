@@ -4,7 +4,7 @@
 import { ART_STYLES, type CompendiumEntry, type WorldState } from '@questwright/engine';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { PROVIDERS } from '@/lib/image-providers';
-import { illustrate, paintedBy, stale, useImage, usePainter } from '@/lib/illustrator';
+import { iconKey, illustrate, paintedBy, stale, useImage, usePainter } from '@/lib/illustrator';
 import { localModel } from '@/lib/local-catalog';
 import { useStudio } from '@/lib/store';
 
@@ -15,6 +15,23 @@ export function Painted({ entryKey, fallback, className }: { entryKey: string; f
   const id = useStudio((s) => s.project.illustrations?.[entryKey]?.approved);
   const url = useImage(id);
   return url ? <img className={className ?? 'painted'} src={url} alt="" /> : <>{fallback}</>;
+}
+
+/**
+ * A character's round face on their tab: their painted face icon, else their
+ * portrait cropped to the face, else `fallback` (the drawn figure).
+ */
+export function CharacterFace({ characterId, fallback }: { characterId: string; fallback: ReactNode }) {
+  const face = useStudio((s) => s.project.illustrations?.[iconKey(`char:${characterId}`)]?.approved);
+  const portrait = useStudio((s) => s.project.illustrations?.[`char:${characterId}`]?.approved);
+  const url = useImage(face ?? portrait);
+  return url ? (
+    <span className={`face${face ? '' : ' from-portrait'}`}>
+      <img src={url} alt="" />
+    </span>
+  ) : (
+    <>{fallback}</>
+  );
 }
 
 /**

@@ -120,6 +120,13 @@ const ITEM_ICON_FRAMING = {
     'a square role-playing-game inventory icon of this item alone: the object centred at a slight three-quarter angle, filling most of the square edge to edge, its material, wear and ' +
     'any enchantment glow shown clearly, a dark vignetted background with no table or scene, a strong readable silhouette that still reads at 48 pixels',
 };
+/** A character's round tab token: their face, readable in a small circle. */
+const FACE_ICON_FRAMING = {
+  aspect: '1:1' as Aspect,
+  framing:
+    'a square head-and-shoulders portrait token of this character for a small round tab: the face centred and large, filling the middle of the square, looking toward the viewer, ' +
+    'the top of the head and the shoulders just inside the edges so a circle cut from the centre keeps the whole face, a plain dark softly lit background, a strong readable likeness that still reads at 32 pixels',
+};
 export const ICON_STYLE =
   'A hand-painted fantasy RPG spell and ability icon: thick painterly brushwork, saturated glowing colour on a dark vignetted background, strong rim light and inner glow, ' +
   'high contrast and simple shapes, the painting running edge to edge with only a thin worn bronze bevel at the very border. Classic massively-multiplayer game ability icon finish; ' +
@@ -163,7 +170,10 @@ export interface ArtExtra {
 }
 
 export function artPrompt(e: CompendiumEntry, extra: ArtExtra = {}): string {
-  const f = extra.icon ? (e.category === 'item' ? ITEM_ICON_FRAMING : ICON_FRAMING) : FRAMING[e.category];
+  // A character's icon is a face token painted in the book's style, kept true to their portrait.
+  const face = extra.icon && e.category === 'character';
+  const f = face ? FACE_ICON_FRAMING : extra.icon ? (e.category === 'item' ? ITEM_ICON_FRAMING : ICON_FRAMING) : FRAMING[e.category];
+  const iconic = extra.icon && !face;
   const refs = extra.references;
   return [
     codexPrompt(e, { role: extra.role, description: extra.description }),
@@ -171,9 +181,9 @@ export function artPrompt(e: CompendiumEntry, extra: ArtExtra = {}): string {
     extra.gear?.length ? `Equipped now:\n${extra.gear.map((g) => `- ${g}`).join('\n')}` : '',
     `Framing: ${f.framing}. Suggested aspect: ${f.aspect}.`,
     refs && (refs.subject || refs.style)
-      ? `Reference images sent with the prompt: ${[refs.subject ? (extra.icon ? 'the current icon for this same ability (keep its motif)' : 'one approved painting of this same subject (keep their identity)') : '', refs.style ? `${refs.style} ${extra.icon ? 'other icon' : 'house style example'}${refs.style > 1 ? 's' : ''} from this book (match the style, frame and finish only, not the content)` : ''].filter(Boolean).join('; ')}.`
+      ? `Reference images sent with the prompt: ${[refs.subject ? (iconic ? 'the current icon for this same ability (keep its motif)' : 'one approved painting of this same subject (keep their identity)') : '', refs.style ? `${refs.style} ${iconic ? 'other icon' : 'house style example'}${refs.style > 1 ? 's' : ''} from this book (match the style, frame and finish only, not the content)` : ''].filter(Boolean).join('; ')}.`
       : '',
-    `Style paragraph to end with:\n${extra.icon ? ICON_STYLE : ART_STYLES[extra.style ?? 'painted'].text}`,
+    `Style paragraph to end with:\n${iconic ? ICON_STYLE : ART_STYLES[extra.style ?? 'painted'].text}`,
     extra.short
       ? 'This prompt is for a small local model that reads about 70 words at most: write the subject paragraph in 40 to 60 words of short comma-separated visual phrases, most important first, then a condensed one-line version of the style paragraph instead of the full one.'
       : '',

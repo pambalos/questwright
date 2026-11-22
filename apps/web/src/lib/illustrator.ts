@@ -169,6 +169,8 @@ export function stale(project: Project, state: WorldState, e: CompendiumEntry): 
 const ICON = 'icon:';
 export const iconKey = (entryKey: string) => `${ICON}${entryKey}`;
 export const isIconKey = (key: string) => key.startsWith(ICON);
+/** A character's icon is the face on their tab. */
+export const isFaceKey = (key: string) => key.startsWith(`${ICON}char:`);
 
 /** Object URLs for several stored images at once, by id (for lists and trees). */
 export function useImages(ids: (string | undefined)[]): Record<string, string> {
@@ -250,14 +252,17 @@ export function illustrate(key: string, opts: { auto?: boolean; approve?: boolea
       state.compendium.find((x) => x.key === target) ??
       (icon && target.startsWith('lore:') ? { key: target, name: nameOf(s.project, key), category: 'item' as const, firstAt: '', facts: [], traits: [], said: [], relations: [], aliases: [] } : undefined);
     if (!e) throw new Error('That entry is no longer in the compendium.');
-    const extra = icon ? {} : artExtra(s.project, state, e);
+    // A character's icon is their face for the tabs: painted like a portrait, from their portrait.
+    const face = icon && e.category === 'character';
+    const extra = icon && !face ? {} : artExtra(s.project, state, e);
     const signature = illustrationSignature(e, extra);
 
-    const approved = s.project.illustrations?.[key]?.approved;
-    // Icons match the book's other icons; paintings match the house style.
-    const styleIds = icon
-      ? Object.entries(s.project.illustrations ?? {}).filter(([k, v]) => isIconKey(k) && k !== key && v.approved).map(([, v]) => v.approved!).slice(-2)
-      : (s.project.styleRefs ?? []).filter((id) => id !== approved);
+    const approved = s.project.illustrations?.[key]?.approved ?? (face ? s.project.illustrations?.[target]?.approved : undefined);
+    // Icons match the book's other icons; paintings (and faces) match the house style.
+    const styleIds =
+      icon && !face
+        ? Object.entries(s.project.illustrations ?? {}).filter(([k, v]) => isIconKey(k) && !isFaceKey(k) && k !== key && v.approved).map(([, v]) => v.approved!).slice(-2)
+        : (s.project.styleRefs ?? []).filter((id) => id !== approved);
     const refs = (
       await Promise.all([approved ? asReference(approved, 'subject') : null, ...styleIds.map((id) => asReference(id, 'style'))])
     ).filter((r): r is NonNullable<typeof r> => r !== null);
@@ -296,6 +301,8 @@ export function illustrate(key: string, opts: { auto?: boolean; approve?: boolea
     // An automatic repaint keeps the codex current; one asked for by hand waits for the author to approve it (unless it is the first).
     useStudio.getState().addIllustration(key, ill, opts.auto || opts.approve);
     useStudio.getState().updatePaintJob(job, { status: 'done', endedAt: Date.now(), cost: ill.cost, painter: paintedBy(ill).split(' · ')[0] });
+    // A character's first portrait also gives them a face for their tab.
+    if (!icon && key.startsWith('char:') && !useStudio.getState().project.illustrations?.[iconKey(key)]?.approved) void illustrate(iconKey(key), { approve: true });
   });
   chain = run.catch(() => undefined);
   return run
@@ -367,9 +374,10 @@ export function useAutoIllustrate() {
 
 /* ---------- what has been painted, and in which style ---------- */
 
-export type ArtType = 'portrait' | 'painting' | 'ability' | 'item';
+export type ArtType = 'portrait' | 'face' | 'painting' | 'ability' | 'item';
 export const ART_TYPES: { type: ArtType; label: string }[] = [
   { type: 'portrait', label: 'Character portraits' },
+  { type: 'face', label: 'Character tab faces' },
   { type: 'painting', label: 'Creatures, places and factions' },
   { type: 'ability', label: 'Skill and talent icons' },
   { type: 'item', label: 'Item icons' },
@@ -401,7 +409,11 @@ export function artTargets(project: Project, state: WorldState): ArtTarget[] {
     out.push({ ...t, status: !approved ? 'missing' : icon || (approved.style ?? 'painted') === style ? 'current' : 'other' });
   };
   for (const e of state.compendium) {
-    if (e.category === 'character') add({ key: e.key, entryKey: e.key, name: e.name, type: 'portrait', thin: !paintable(e, artExtra(project, state, e)) });
+    if (e.category === 'character') {
+      const thin = !paintable(e, artExtra(project, state, e));
+      add({ key: e.key, entryKey: e.key, name: e.name, type: 'portrait', thin });
+      add({ key: iconKey(e.key), entryKey: e.key, name: e.name, type: 'face', thin });
+    }
     else if (e.category === 'spell' || e.category === 'magic') add({ key: iconKey(e.key), entryKey: e.key, name: e.name, type: 'ability', thin: false });
     else if (e.category === 'item') add({ key: iconKey(e.key), entryKey: e.key, name: e.name, type: 'item', thin: false });
     else add({ key: e.key, entryKey: e.key, name: e.name, type: 'painting', thin: !paintable(e) });

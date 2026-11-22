@@ -7,6 +7,7 @@ import { gearFor } from '@/figure/gear';
 import { lookOf } from '@/figure/look';
 import { useStudio } from '@/lib/store';
 import { CharacterSheet } from './CharacterSheet';
+import { CharacterFace } from './Painting';
 import { Compendium } from './Compendium';
 import { Roster } from './Roster';
 import { Story } from './Story';
@@ -45,7 +46,7 @@ export function Panel({ view, latest, flat, viewIndex }: Props) {
           const name = c?.name ?? s.characterId;
           return (
             <button key={s.characterId} role="tab" aria-selected={tab === s.characterId} className={`tab${tab === s.characterId ? ' on' : ''}`} onClick={() => setTab(s.characterId)}>
-              {c ? <Figure2D crop look={lookOf(c, protagonistId)} features={gearFor(s)} style={style} label="" /> : null}
+              {c ? <CharacterFace characterId={c.id} fallback={<Figure2D crop look={lookOf(c, protagonistId)} features={gearFor(s)} style={style} label="" />} /> : null}
               {name}
             </button>
           );
@@ -222,7 +223,7 @@ function MiniBar({ tabs, latest }: { tabs: string[]; latest: WorldState }) {
         {tabs.map((id) => {
           const c = characters[id];
           const s = latest.sheets[id];
-          return button(id, c?.name ?? id, c && s ? <Figure2D crop look={lookOf(c, protagonistId)} features={gearFor(s)} style={style} label="" /> : (c?.name ?? id).slice(0, 2));
+          return button(id, c?.name ?? id, c && s ? <CharacterFace characterId={c.id} fallback={<Figure2D crop look={lookOf(c, protagonistId)} features={gearFor(s)} style={style} label="" />} /> : (c?.name ?? id).slice(0, 2));
         })}
       </div>
       <div className="mini-foot">
