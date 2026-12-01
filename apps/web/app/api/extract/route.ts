@@ -39,7 +39,9 @@ import {
 import { NextResponse } from 'next/server';
 import { z } from 'zod/v4';
 import { CliError, runClaude } from '@/lib/claude-cli';
-import { accessAllowed, aiBackend, EFFORT, MODEL, type Effort } from '@/lib/server-config';
+import { TEXT_CONTEXT } from '@/lib/local-catalog';
+import { askLocal, LocalTextError, textBackendModel } from '@/lib/local-text';
+import { accessAllowed, aiBackend, EFFORT, MODEL as CLAUDE_MODEL, type Effort } from '@/lib/server-config';
 
 export const dynamic = 'force-dynamic';
 
@@ -124,11 +126,34 @@ const PatternBody = z.object({ mode: z.literal('pattern'), example: z.string().m
 
 const fail = (status: number, error: string) => NextResponse.json({ error }, { status });
 
-/** One structured request, on whichever backend this server has. `what` names the text in error messages. */
-async function ask<T>(job: { system: string; prompt: string; schema: z.ZodType<T>; what: 'paragraph' | 'passage' | 'chapter'; effort?: Effort }): Promise<{ result: T } | Response> {
+/** Roughly how many tokens a text is, for the local context check (English prose: ~3.5 characters a token). */
+const tokensIn = (text: string) => Math.ceil(text.length / 3.5);
+
+/**
+ * One structured request, on whichever backend this server has. `what` names the text in error
+ * messages. The answer carries the model that gave it (decided before asking, so switching models
+ * mid-request can't mislabel it), so the book records who read it. `signal`: the browser's
+ * request, so a reading the author cancels stops the model too.
+ */
+async function ask<T>(job: { system: string; prompt: string; schema: z.ZodType<T>; what: 'paragraph' | 'passage' | 'chapter'; effort?: Effort; signal?: AbortSignal }): Promise<{ result: T; model: string } | Response> {
+  const local = textBackendModel();
+  if (local) {
+    // Effort is Claude's; a local model reads the same way at every setting.
+    const maxTokens = job.what === 'paragraph' ? 4000 : 12000;
+    // Said at once, rather than after loading the model only for llama.cpp to refuse it
+    if (tokensIn(job.system) + tokensIn(job.prompt) + maxTokens > TEXT_CONTEXT)
+      return fail(413, `That ${job.what} is too long for ${local.name}'s ${TEXT_CONTEXT.toLocaleString()}-token context. Read it in shorter stretches, or with Claude.`);
+    try {
+      return { result: await askLocal(local, { ...job, maxTokens }), model: local.id };
+    } catch (e) {
+      if (job.signal?.aborted) return fail(499, 'Cancelled.');
+      if (e instanceof LocalTextError) return fail(e.status, e.message);
+      return fail(502, e instanceof Error ? e.message : 'The local model failed.');
+    }
+  }
   if (aiBackend() === 'claude-cli') {
     try {
-      return { result: await runClaude(job) };
+      return { result: await runClaude(job), model: CLAUDE_MODEL };
     } catch (e) {
       if (e instanceof CliError) return fail(e.status, e.message);
       throw e;
@@ -136,19 +161,22 @@ async function ask<T>(job: { system: string; prompt: string; schema: z.ZodType<T
   }
   const verb = job.what === 'chapter' ? 'skim' : 'read';
   try {
-    const response = await new Anthropic().beta.messages.parse({
-      model: MODEL,
-      max_tokens: job.what === 'paragraph' ? 16000 : 32000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      system: job.system,
-      output_config: { effort: job.effort ?? EFFORT, format: betaZodOutputFormat(job.schema) },
-      messages: [{ role: 'user', content: job.prompt }],
-    });
+    const response = await new Anthropic().beta.messages.parse(
+      {
+        model: CLAUDE_MODEL,
+        max_tokens: job.what === 'paragraph' ? 16000 : 32000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        system: job.system,
+        output_config: { effort: job.effort ?? EFFORT, format: betaZodOutputFormat(job.schema) },
+        messages: [{ role: 'user', content: job.prompt }],
+      },
+      { signal: job.signal },
+    );
     if (response.stop_reason === 'refusal') return fail(422, `The model declined to ${verb} this ${job.what}.`);
     if (response.stop_reason === 'max_tokens') return fail(502, `The ${verb === 'skim' ? 'skim' : 'reading'} was cut off before it finished.`);
     if (!response.parsed_output) return fail(502, `The ${verb === 'skim' ? 'skim' : 'reading'} came back in an unexpected shape.`);
-    return { result: response.parsed_output as T };
+    return { result: response.parsed_output as T, model: CLAUDE_MODEL };
   } catch (error) {
     if (error instanceof Anthropic.AuthenticationError) return fail(503, 'The server API key was rejected.');
     if (error instanceof Anthropic.RateLimitError) return fail(429, 'Rate limited. Paragraphs will be retried shortly.');
@@ -166,47 +194,47 @@ export async function POST(req: Request) {
 
   const skim = SkimBody.safeParse(json);
   if (skim.success) {
-    const r = await ask({ system: SKIM_SYSTEM, prompt: skimPrompt(skim.data.chapter, skim.data.characters), schema: SkimSchema, what: 'chapter' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: SKIM_SYSTEM, prompt: skimPrompt(skim.data.chapter, skim.data.characters), schema: SkimSchema, what: 'chapter' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const codex = CodexBody.safeParse(json);
   if (codex.success) {
-    const r = await ask({ system: CODEX_SYSTEM, prompt: codex.data.notes, schema: CodexSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: CODEX_SYSTEM, prompt: codex.data.notes, schema: CodexSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const card = CardBody.safeParse(json);
   if (card.success) {
-    const r = await ask({ system: CARD_SYSTEM, prompt: card.data.notes, schema: CardSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: CARD_SYSTEM, prompt: card.data.notes, schema: CardSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const lore = LoreBody.safeParse(json);
   if (lore.success) {
     if (lore.data.paragraphs.reduce((n, p) => n + p.length, 0) > 60000) return fail(400, 'That stretch is too long for one request.');
     // Read with more care than paragraph reading: the point of this pass is to miss less.
-    const r = await ask({ system: LORE_PASS_SYSTEM, prompt: lorePassPrompt(lore.data), schema: LorePassSchema, what: 'chapter', effort: 'medium' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: LORE_PASS_SYSTEM, prompt: lorePassPrompt(lore.data), schema: LorePassSchema, what: 'chapter', effort: 'medium' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const story = StoryBody.safeParse(json);
   if (story.success) {
     if (story.data.paragraphs.reduce((n, p) => n + p.length, 0) > 200000) return fail(400, 'That chapter is too long for one request.');
-    const r = await ask({ system: NARRATIVE_SYSTEM, prompt: narrativePrompt(story.data), schema: ChapterStorySchema, what: 'chapter' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: NARRATIVE_SYSTEM, prompt: narrativePrompt(story.data), schema: ChapterStorySchema, what: 'chapter' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const sofar = SofarBody.safeParse(json);
   if (sofar.success) {
-    const r = await ask({ system: SOFAR_SYSTEM, prompt: sofarPrompt(sofar.data.chapters), schema: SofarSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: SOFAR_SYSTEM, prompt: sofarPrompt(sofar.data.chapters), schema: SofarSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const restyle = RestyleBody.safeParse(json);
   if (restyle.success) {
-    const r = await ask({ system: RESTYLE_SYSTEM, prompt: restylePrompt(restyle.data.box, restyle.data.examples), schema: RestyleSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: RESTYLE_SYSTEM, prompt: restylePrompt(restyle.data.box, restyle.data.examples), schema: RestyleSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const learn = PatternBody.safeParse(json);
@@ -215,12 +243,12 @@ export async function POST(req: Request) {
     // Claude writes the rule; it is kept only if it compiles and finds something in the example. One retry, told what went wrong.
     let prompt = patternPrompt(example, context);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await ask({ system: PATTERN_SYSTEM, prompt, schema: PatternSchema, what: 'passage' });
+      const r = await ask({ signal: req.signal, system: PATTERN_SYSTEM, prompt, schema: PatternSchema, what: 'passage' });
       if (r instanceof Response) return r;
       const pattern = patternFromDraft(r.result, 'draft', example);
       const problem = !compilePattern(pattern) ? 'The regex does not compile in JavaScript.' : null;
       const preview = problem ? [] : applyPattern(pattern, example, 'the character').map((x) => x.change);
-      if (!problem && preview.length) return NextResponse.json({ result: { pattern, explanation: r.result.explanation, preview }, model: MODEL });
+      if (!problem && preview.length) return NextResponse.json({ result: { pattern, explanation: r.result.explanation, preview }, model: r.model });
       prompt = `${patternPrompt(example, context)}
 
 Your previous answer did not work: ${problem ?? 'its regex matched nothing in the example, or a match lacked a required field'}. Previous regex: ${r.result.regex}. Write a corrected rule.`;
@@ -230,19 +258,19 @@ Your previous answer did not work: ${problem ?? 'its regex matched nothing in th
 
   const art = ArtBody.safeParse(json);
   if (art.success) {
-    const r = await ask({ system: ART_SYSTEM, prompt: art.data.notes, schema: ArtSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+    const r = await ask({ signal: req.signal, system: ART_SYSTEM, prompt: art.data.notes, schema: ArtSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
   }
 
   const batch = BatchBody.safeParse(json);
   if (batch.success) {
     if (batch.data.paragraphs.reduce((n, p) => n + p.text.length, 0) > 200000) return fail(400, 'That passage is too long for one request.');
-    const r = await ask({ system: BATCH_EXTRACTION_SYSTEM, prompt: batchExtractionPrompt(batch.data), schema: BatchExtractionSchema, what: 'passage' });
-    return r instanceof Response ? r : NextResponse.json({ result: splitBatch(r.result, batch.data.paragraphs.length), model: MODEL });
+    const r = await ask({ signal: req.signal, system: BATCH_EXTRACTION_SYSTEM, prompt: batchExtractionPrompt(batch.data), schema: BatchExtractionSchema, what: 'passage' });
+    return r instanceof Response ? r : NextResponse.json({ result: splitBatch(r.result, batch.data.paragraphs.length), model: r.model });
   }
 
   const body = Body.safeParse(json);
   if (!body.success) return fail(400, 'The request was not a paragraph and its context.');
-  const r = await ask({ system: EXTRACTION_SYSTEM, prompt: extractionPrompt(body.data), schema: ExtractionSchema, what: 'paragraph' });
-  return r instanceof Response ? r : NextResponse.json({ result: r.result, model: MODEL });
+  const r = await ask({ signal: req.signal, system: EXTRACTION_SYSTEM, prompt: extractionPrompt(body.data), schema: ExtractionSchema, what: 'paragraph' });
+  return r instanceof Response ? r : NextResponse.json({ result: r.result, model: r.model });
 }

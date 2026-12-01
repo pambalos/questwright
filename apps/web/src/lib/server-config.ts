@@ -1,4 +1,5 @@
 import 'server-only';
+import { textBackendModel } from './local-text';
 
 export const MODEL = process.env.QW_MODEL || 'claude-opus-5-5';
 
@@ -6,10 +7,11 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
 export const EFFORT: Effort = (EFFORTS as readonly string[]).includes(process.env.QW_EFFORT ?? '') ? (process.env.QW_EFFORT as Effort) : 'low';
 
-export type AiBackend = 'api' | 'claude-cli';
+export type AiBackend = 'api' | 'claude-cli' | 'local';
 
-/** An API key wins; otherwise the author's Claude Code CLI (their subscription) when one is set up. */
+/** A local model the author chose wins; then an API key; otherwise the author's Claude Code CLI (their subscription) when one is set up. */
 export function aiBackend(): AiBackend | null {
+  if (textBackendModel()) return 'local';
   if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return 'api';
   if (process.env.QW_CLAUDE_CLI) return 'claude-cli';
   return null;

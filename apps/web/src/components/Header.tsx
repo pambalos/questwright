@@ -28,7 +28,12 @@ export function Header() {
     if (s.aiStatus === 'locked') return { cls: 'off', text: 'AI reading locked' };
     if (!s.aiEnabled) return { cls: '', text: 'AI reading paused' };
     if (s.inFlight.length) return { cls: 'busy', text: `Reading ${s.inFlight.length} paragraph${s.inFlight.length > 1 ? 's' : ''}…` };
-    const via = s.aiBackend?.kind === 'claude-cli' ? ` · Claude ${s.aiBackend.plan ? s.aiBackend.plan[0]!.toUpperCase() + s.aiBackend.plan.slice(1) : 'subscription'}` : '';
+    const via =
+      s.aiBackend?.kind === 'local'
+        ? ` · ${s.aiBackend.modelName ?? 'local model'} on this computer`
+        : s.aiBackend?.kind === 'claude-cli'
+          ? ` · Claude ${s.aiBackend.plan ? s.aiBackend.plan[0]!.toUpperCase() + s.aiBackend.plan.slice(1) : 'subscription'}`
+          : '';
     return { cls: 'on', text: s.queue.length ? `AI reading on${via} · ${s.queue.length} waiting` : `AI reading on${via}` };
   })();
 

@@ -19,7 +19,8 @@ export function LorePassControl({ compact }: { compact?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.loreRead, manuscript]);
   const running = pass && !pass.cancelled && !pass.error && pass.done < pass.total;
-  const where = aiBackend?.kind === 'claude-cli' ? 'on your Claude subscription' : 'billed to your Anthropic key';
+  const where =
+    aiBackend?.kind === 'local' ? `on this computer, with ${aiBackend.modelName ?? 'the local model'}` : aiBackend?.kind === 'claude-cli' ? 'on your Claude subscription' : 'billed to your Anthropic key';
 
   if (aiStatus !== 'on') return compact ? null : <p className="note">The lore pass needs AI reading, which is off.</p>;
 

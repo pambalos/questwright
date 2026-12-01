@@ -1,209 +1,76 @@
 import 'server-only';
-import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import type { Aspect } from '@questwright/engine';
-import { download } from './download';
-import { localModel, LOCAL_MODELS, RUNTIME, type LocalFile, type LocalModel, type LocalStatus, type RuntimeBuild } from './local-catalog';
+import { hardware } from './hardware';
+import { localModel, LOCAL_MODELS, LOCAL_TEXT_MODELS, RUNTIME, TEXT_RUNTIME, type LocalFile, type LocalModel, type LocalStatus, type RuntimeBuild } from './local-catalog';
+import { cancelJob, filePath, freeDiskGB, installFiles, installRuntimeBuild, jobList, localAvailable, manifest, onDisk, pickBuild, removeFiles, root, updateManifest } from './local-store';
+import { loadedTextModel, onCard, stopTextServer, textRuntimeDir } from './local-text';
 
 /**
- * Installs, removes and runs local image models. Files live in the app's data
- * folder (QW_DATA_DIR, which the desktop app sets) under local-models/: the
- * runtime in runtime/, model files in files/ (one copy of a file several
- * models share). Nothing here is gated or
- * needs an account; downloads resume after an interruption.
+ * Installs, removes and runs local image models (stable-diffusion.cpp), and
+ * reports on both kinds of local model and the hardware they run on.
  */
 
-const exec = promisify(execFile);
+export { cancelJob } from './local-store';
 
-export const localAvailable = () => process.platform === 'win32' || process.platform === 'linux' || process.platform === 'darwin';
-const root = () => join(process.env.QW_DATA_DIR || join(homedir(), '.questwright'), 'local-models');
 const runtimeDir = () => join(root(), 'runtime');
-/** Model files, shared between models that use the same one (a VAE or text encoder). */
-const fileDir = () => join(root(), 'files');
-const filePath = (f: LocalFile) => join(fileDir(), f.name);
-const onDisk = (f: LocalFile) => (existsSync(filePath(f)) ? statSync(filePath(f)).size : existsSync(`${filePath(f)}.part`) ? statSync(`${filePath(f)}.part`).size : 0);
-const manifestPath = () => join(root(), 'installed.json');
-
-interface Manifest {
-  runtime?: { build: RuntimeBuild['id']; version: string };
-  models: Record<string, { installedAt: number }>;
-}
-
-function manifest(): Manifest {
-  try {
-    return JSON.parse(readFileSync(manifestPath(), 'utf8')) as Manifest;
-  } catch {
-    return { models: {} };
-  }
-}
-function saveManifest(m: Manifest) {
-  mkdirSync(root(), { recursive: true });
-  writeFileSync(manifestPath(), JSON.stringify(m, null, 2));
-}
-
-/* ---------- jobs (installs) ---------- */
-
-type Job = { done: number; total: number; error?: string; file?: string; abort: AbortController };
-const jobs = new Map<string, Job>();
 let painting = false;
-
-let gpuCache: LocalStatus['gpu'] | undefined;
-async function gpu(): Promise<LocalStatus['gpu']> {
-  if (gpuCache !== undefined) return gpuCache;
-  try {
-    const { stdout } = await exec('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'], { timeout: 5000, windowsHide: true });
-    const [name, mib] = stdout.trim().split('\n')[0]!.split(',').map((x) => x.trim());
-    gpuCache = { name: name!, vramGB: Math.round(Number(mib) / 1024) };
-  } catch {
-    gpuCache = null;
-  }
-  return gpuCache;
-}
 
 export async function localStatus(): Promise<LocalStatus> {
   const m = manifest();
-  let freeGB: number | null = null;
-  try {
-    mkdirSync(root(), { recursive: true });
-    const fs = statfsSync(root());
-    freeGB = Math.round((fs.bavail * fs.bsize) / 1024 ** 3);
-  } catch {
-    /* unknown */
-  }
+  const hw = await hardware();
   const models: LocalStatus['models'] = {};
-  for (const lm of LOCAL_MODELS) models[lm.id] = { installed: Boolean(m.models[lm.id]) && lm.files.every((f) => existsSync(filePath(f))), bytesOnDisk: lm.files.reduce((n, f) => n + onDisk(f), 0) };
+  for (const lm of LOCAL_MODELS)
+    models[lm.id] = { installed: Boolean(m.models[lm.id]) && lm.files.every((f) => existsSync(filePath(f))), bytesOnDisk: lm.files.reduce((n, f) => n + onDisk(f), 0), lastSeconds: m.models[lm.id]?.lastSeconds };
+  const textModels: LocalStatus['text']['models'] = {};
+  for (const tm of LOCAL_TEXT_MODELS) textModels[tm.id] = { installed: Boolean(m.textModels?.[tm.id]) && existsSync(filePath(tm.file)), bytesOnDisk: onDisk(tm.file), bench: m.textModels?.[tm.id]?.bench };
+  const textRuntime = { installed: Boolean(m.textRuntime) && existsSync(join(textRuntimeDir(), TEXT_RUNTIME.exe)), build: m.textRuntime?.build, version: m.textRuntime?.version };
   return {
     available: localAvailable(),
     dir: root(),
     runtime: { installed: Boolean(m.runtime) && existsSync(join(runtimeDir(), RUNTIME.exe)), build: m.runtime?.build, version: m.runtime?.version },
-    gpu: await gpu(),
-    freeGB,
+    gpu: hw.gpu && hw.gpu.vendor === 'nvidia' ? { name: hw.gpu.name, vramGB: hw.gpu.vramGB } : null,
+    hardware: hw,
+    freeGB: freeDiskGB(),
     models,
-    jobs: Object.fromEntries([...jobs].map(([k, j]) => [k, { done: j.done, total: j.total, error: j.error, file: j.file }])),
+    jobs: jobList(),
     busy: painting,
+    text: {
+      runtime: textRuntime,
+      models: textModels,
+      using: m.textUsing && textModels[m.textUsing]?.installed && textRuntime.installed ? m.textUsing : null,
+      loaded: loadedTextModel(),
+    },
   };
 }
 
-async function runJob(key: string, files: { url: string; dest: string; bytes: number; label: string }[], finish: () => Promise<void> | void) {
-  if (jobs.get(key) && !jobs.get(key)!.error) return;
-  const job: Job = { done: 0, total: files.reduce((n, f) => n + f.bytes, 0), abort: new AbortController() };
-  jobs.set(key, job);
-  void (async () => {
-    let before = 0;
-    try {
-      for (const f of files) {
-        job.file = f.label;
-        await download(f.url, f.dest, { expectedBytes: f.bytes || undefined, signal: job.abort.signal, onProgress: (p) => (job.done = before + p.done) });
-        before += f.bytes || statSync(f.dest).size;
-        job.done = before;
-      }
-      await finish();
-      jobs.delete(key);
-    } catch (e) {
-      job.error = job.abort.signal.aborted ? 'Cancelled.' : e instanceof Error ? e.message : 'The install failed.';
-    }
-  })();
-}
-
-/** Installs the runtime build that suits this computer (CUDA when an NVIDIA card is found). */
+/** Installs the painting runtime build that suits this computer. */
 export async function installRuntime(buildId?: RuntimeBuild['id']) {
-  const g = await gpu();
-  const build = RUNTIME.builds.find((b) => b.id === buildId) ?? RUNTIME.builds.find((b) => b.id === (g ? 'cuda' : 'vulkan')) ?? RUNTIME.builds[0];
-  if (!build) throw new Error('No runtime build is listed for this computer.');
-  const dir = runtimeDir();
-  mkdirSync(dir, { recursive: true });
-  const archives = [build, ...(build.extras ?? [])].map((a, i) => ({ url: a.url, bytes: a.bytes, dest: join(dir, `download-${i}.zip`), label: a.url.split('/').pop()! }));
-  await runJob('runtime', archives, async () => {
-    for (const a of archives) {
-      await unzip(a.dest, dir);
-      unlinkSync(a.dest);
-    }
-    flattenExe(dir);
-    if (!existsSync(join(dir, RUNTIME.exe))) throw new Error(`The runtime archive had no ${RUNTIME.exe}.`);
-    const m = manifest();
-    m.runtime = { build: build.id, version: RUNTIME.version };
-    saveManifest(m);
-  });
-}
-
-/**
- * Unpacks a zip. Windows 10 and later ship bsdtar in System32, which reads zip
- * files; it is called by full path, because another tar on the PATH (Git's GNU
- * tar) reads "C:" as a remote host and cannot unpack zips.
- */
-async function unzip(file: string, dir: string) {
-  const tar = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-  if (process.platform !== 'win32' || existsSync(tar)) {
-    await exec(tar, ['-xf', file, '-C', dir], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-    return;
-  }
-  await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${file.replace(/'/g, "''")}' -DestinationPath '${dir.replace(/'/g, "''")}' -Force`], { windowsHide: true });
-}
-
-/** Some release zips put everything in a sub-folder: lift it up a level. */
-function flattenExe(dir: string) {
-  if (existsSync(join(dir, RUNTIME.exe))) return;
-  for (const d of readdirSync(dir, { withFileTypes: true })) {
-    if (!d.isDirectory()) continue;
-    const sub = join(dir, d.name);
-    if (!existsSync(join(sub, RUNTIME.exe))) continue;
-    for (const f of readdirSync(sub)) {
-      rmSync(join(dir, f), { recursive: true, force: true });
-      renameSync(join(sub, f), join(dir, f));
-    }
-    rmSync(sub, { recursive: true, force: true });
-    return;
-  }
+  const build = await pickBuild(RUNTIME.builds, buildId);
+  await installRuntimeBuild('runtime', runtimeDir(), RUNTIME.exe, build, () => updateManifest((m) => void (m.runtime = { build: build.id, version: RUNTIME.version })));
 }
 
 export function uninstallRuntime() {
-  jobs.get('runtime')?.abort.abort();
-  jobs.delete('runtime');
+  cancelJob('runtime');
   rmSync(runtimeDir(), { recursive: true, force: true });
-  const m = manifest();
-  delete m.runtime;
-  saveManifest(m);
+  updateManifest((m) => void delete m.runtime);
 }
 
 export async function installModel(id: string) {
   const lm = localModel(id);
   if (!lm) throw new Error('That model is not in the catalogue.');
-  mkdirSync(fileDir(), { recursive: true });
-  await runJob(
-    id,
-    lm.files.map((f) => ({ url: f.url, bytes: f.bytes, dest: filePath(f), label: f.name })),
-    () => {
-      const m = manifest();
-      m.models[id] = { installedAt: Date.now() };
-      saveManifest(m);
-    },
-  );
-}
-
-export function cancelJob(key: string) {
-  const j = jobs.get(key);
-  if (!j) return;
-  j.abort.abort();
-  jobs.delete(key);
+  await installFiles(id, lm.files, () => updateManifest((m) => void (m.models[id] = { installedAt: Date.now() })));
 }
 
 /** Removes a model, and every file of it that no other installed model uses. */
 export function uninstallModel(id: string) {
   cancelJob(id);
+  updateManifest((m) => void delete m.models[id]);
   const lm = localModel(id);
-  const m = manifest();
-  delete m.models[id];
-  saveManifest(m);
-  if (!lm) return;
-  const kept = new Set(LOCAL_MODELS.filter((o) => o.id !== id && (m.models[o.id] || jobs.has(o.id))).flatMap((o) => o.files.map((f) => f.name)));
-  for (const f of lm.files) {
-    if (kept.has(f.name)) continue;
-    rmSync(filePath(f), { force: true });
-    rmSync(`${filePath(f)}.part`, { force: true });
-  }
+  if (lm) removeFiles(lm.files, id);
 }
 
 /* ---------- painting ---------- */
@@ -237,6 +104,17 @@ export async function paintLocal(id: string, job: { prompt: string; negative?: s
   if (!status.models[id]?.installed) throw new LocalError(503, `${lm.name} is not installed. Install it in Settings → Local models.`);
   if (painting) throw new LocalError(429, 'A local painting is already running; it will be free in a moment.');
   painting = true;
+  // The card is taken in turn with the text model's requests (onCard): a reading in progress
+  // finishes first, and none starts (or reloads the text model) until the painting is done.
+  return onCard(() => paint(lm, id, job)).finally(() => {
+    painting = false;
+  });
+}
+
+async function paint(lm: LocalModel, id: string, job: { prompt: string; negative?: string; aspect: Aspect; init?: { mime: string; data: string }; strength?: number }): Promise<{ mime: string; data: string; model: string }> {
+  // A text model loaded on the card would leave too little memory to paint; it starts again on the next request.
+  await stopTextServer();
+  const started = Date.now();
   const work = join(tmpdir(), `qw-local-${Date.now()}`);
   mkdirSync(work, { recursive: true });
   try {
@@ -283,9 +161,10 @@ export async function paintLocal(id: string, job: { prompt: string; negative?: s
       console.error(`[local] ${lm.id} exited ${code}:\n${log.join('')}`);
       throw new LocalError(502, `${lm.name} failed${/out of memory|cudaMalloc|OOM/i.test(tail) ? ': not enough graphics memory. Try a smaller model or aspect.' : `: ${tail.slice(-300)}`}`);
     }
+    const seconds = Math.round((Date.now() - started) / 1000);
+    updateManifest((m) => void (m.models[id] && (m.models[id].lastSeconds = seconds)));
     return { mime: 'image/png', data: readFileSync(out).toString('base64'), model: lm.id };
   } finally {
-    painting = false;
     rmSync(work, { recursive: true, force: true });
   }
 }

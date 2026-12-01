@@ -45,12 +45,14 @@ export type AiStatus = 'checking' | 'on' | 'off' | 'locked';
 export type PanelMode = 'open' | 'mini' | 'full';
 /** Where AI reading runs: an API key, or the author's Claude subscription through Claude Code. */
 export interface AiBackend {
-  kind: 'api' | 'claude-cli';
+  kind: 'api' | 'claude-cli' | 'local';
   plan: string | null;
   /** Claude Code is set up but not signed in. */
   signedOut?: boolean;
-  /** The Claude model that reads, e.g. claude-opus-5-5. */
+  /** The model that reads, e.g. claude-opus-5-5, or a local model's id. */
   model?: string;
+  /** A local model's display name. */
+  modelName?: string;
 }
 
 /** A book in the library, shown as a tab. Its id is its project id. */

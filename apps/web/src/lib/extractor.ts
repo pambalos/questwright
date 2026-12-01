@@ -180,8 +180,8 @@ export function useExtractor() {
     const tick = () => {
       const s = useStudio.getState();
       if (!s.hydrated || s.aiStatus !== 'on' || !s.aiEnabled) return;
-      const batched = s.aiBackend?.kind === 'claude-cli';
-      // Each subscription request is a Claude Code run, so they go one at a time.
+      const batched = s.aiBackend?.kind === 'claude-cli' || s.aiBackend?.kind === 'local';
+      // Each subscription request is a Claude Code run, and a local model answers one request at a time, so they go one at a time.
       if (s.inFlight.length >= (batched ? 1 : MAX_IN_FLIGHT)) return;
       const idle = Date.now() - s.lastEditAt > IDLE_MS;
       const texts = new Map(s.manuscript.chapters.flatMap((c) => c.paragraphs).map((p) => [p.id, p.text]));
@@ -205,22 +205,27 @@ export function useExtractor() {
 /** Asks the server whether AI extraction is available for this browser. */
 export function useAiStatus() {
   const code = useStudio((s) => s.accessCode);
-  const setAiStatus = useStudio((s) => s.setAiStatus);
-  const setImageKeys = useStudio((s) => s.setImageKeys);
   useEffect(() => {
     let live = true;
-    fetch('/api/status', { headers: { 'x-qw-access': code } })
-      .then((r) => r.json() as Promise<{ ai: boolean; locked: boolean; backend: AiBackend['kind'] | null; plan: string | null; model?: string; cliSignedOut?: boolean; images?: Record<ImageProvider, boolean> }>)
-      .then((d) => {
-        if (!live) return;
-        if (d.images) setImageKeys(d.images);
-        void fetchLocal(code);
-        const backend = d.backend ? { kind: d.backend, plan: d.plan, model: d.model, signedOut: d.cliSignedOut } : null;
-        setAiStatus(!d.ai ? 'off' : d.locked ? 'locked' : 'on', backend);
-      })
-      .catch(() => live && setAiStatus('off', null));
+    void checkAi(code, () => live);
     return () => {
       live = false;
     };
-  }, [code, setAiStatus, setImageKeys]);
+  }, [code]);
+}
+
+/** Asks the server which model reads the book now; again after the author picks a local one. */
+export async function checkAi(code = useStudio.getState().accessCode, live: () => boolean = () => true) {
+  const { setAiStatus, setImageKeys } = useStudio.getState();
+  try {
+    const r = await fetch('/api/status', { headers: { 'x-qw-access': code } });
+    const d = (await r.json()) as { ai: boolean; locked: boolean; backend: AiBackend['kind'] | null; plan: string | null; model?: string; modelName?: string; cliSignedOut?: boolean; images?: Record<ImageProvider, boolean> };
+    if (!live()) return;
+    if (d.images) setImageKeys(d.images);
+    void fetchLocal(code);
+    const backend = d.backend ? { kind: d.backend, plan: d.plan, model: d.model, modelName: d.modelName, signedOut: d.cliSignedOut } : null;
+    setAiStatus(!d.ai ? 'off' : d.locked ? 'locked' : 'on', backend);
+  } catch {
+    if (live()) setAiStatus('off', null);
+  }
 }
