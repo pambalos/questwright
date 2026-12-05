@@ -8,12 +8,13 @@ import type { Hardware } from './local-catalog';
  * What this computer has for running models: the graphics card and its memory
  * (any make), system memory and its speed, and the processor. NVIDIA cards
  * report through nvidia-smi; other cards through the Windows registry, whose
- * 64-bit memory size is right where WMI's 32-bit one stops at 4 GB.
+ * 64-bit memory size is right where WMI's 32-bit one stops at 4 GB; a Mac's
+ * chip through sysctl.
  */
 
 const exec = promisify(execFile);
 const vendorOf = (name: string): NonNullable<Hardware['gpu']>['vendor'] =>
-  /nvidia|geforce|quadro|rtx/i.test(name) ? 'nvidia' : /amd|radeon/i.test(name) ? 'amd' : /intel|arc/i.test(name) ? 'intel' : 'other';
+  /nvidia|geforce|quadro|rtx/i.test(name) ? 'nvidia' : /amd|radeon/i.test(name) ? 'amd' : /intel|arc/i.test(name) ? 'intel' : /^apple/i.test(name) ? 'apple' : 'other';
 
 async function nvidia(): Promise<Hardware['gpu']> {
   try {
@@ -60,17 +61,36 @@ async function windowsRam(): Promise<Hardware['ram']> {
   }
 }
 
+/**
+ * A Mac's chip. On Apple silicon the graphics share system memory: macOS lets
+ * them use about two thirds of it on smaller machines and three quarters on
+ * larger ones, which is the "graphics memory" models can count on. Intel Macs
+ * get no usable graphics here; models run on the processor.
+ */
+async function macGpu(ramGB: number): Promise<Hardware['gpu']> {
+  try {
+    const { stdout } = await exec('sysctl', ['-n', 'machdep.cpu.brand_string'], { timeout: 5000 });
+    const chip = stdout.trim();
+    if (!/^Apple/i.test(chip)) return null;
+    return { name: chip, vendor: 'apple', vramGB: Math.floor(ramGB * (ramGB > 36 ? 0.75 : 0.67)) };
+  } catch {
+    return null;
+  }
+}
+
 let cache: { at: number; hw: Omit<Hardware, 'freeRamGB'> } | null = null;
 
 export async function hardware(): Promise<Hardware> {
   // The parts do not change while the app runs; free memory does, and is read each time.
   if (!cache || Date.now() - cache.at > 10 * 60_000) {
     const win = process.platform === 'win32';
-    const [nv, ram] = await Promise.all([nvidia(), win ? windowsRam() : Promise.resolve(undefined)]);
-    const gpu = nv ?? (win ? await windowsGpu() : null);
+    const mac = process.platform === 'darwin';
+    const ramGB = Math.round(totalmem() / 1024 ** 3);
+    const [nv, ram] = await Promise.all([mac ? Promise.resolve(null) : nvidia(), win ? windowsRam() : Promise.resolve(undefined)]);
+    const gpu = mac ? await macGpu(ramGB) : (nv ?? (win ? await windowsGpu() : null));
     cache = {
       at: Date.now(),
-      hw: { gpu, ramGB: Math.round(totalmem() / 1024 ** 3), ram, cpu: { name: cpus()[0]?.model.trim() ?? 'Unknown processor', threads: availableParallelism() } },
+      hw: { gpu, ramGB, ram, cpu: { name: cpus()[0]?.model.trim() ?? 'Unknown processor', threads: availableParallelism() } },
     };
   } else if (cache.hw.gpu?.vendor === 'nvidia') {
     // Free graphics memory changes as other apps use the card.

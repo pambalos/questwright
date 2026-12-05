@@ -4,7 +4,7 @@ import { ART_STYLES, type ArtStyleKey } from '@questwright/engine';
 import { useCallback, useEffect, useState } from 'react';
 import { checkAi } from '@/lib/extractor';
 import { fetchLocal } from '@/lib/illustrator';
-import { gb, LOCAL_MODELS, LOCAL_TEXT_MODELS, modelBytes, RUNTIME, TEXT_RUNTIME, type Hardware, type LocalStatus, type RuntimeBuild } from '@/lib/local-catalog';
+import { buildsFor, gb, LOCAL_MODELS, LOCAL_TEXT_MODELS, modelBytes, RUNTIME, TEXT_RUNTIME, type Hardware, type LocalStatus, type RuntimeBuild } from '@/lib/local-catalog';
 import { duration, gpuSpeed, imageFit, ramBandwidth, recommendedImage, recommendedText, textFit, usableGpu, VERDICT_LABEL, type Verdict } from '@/lib/local-fit';
 import { useStudio } from '@/lib/store';
 
@@ -24,6 +24,29 @@ function Bar({ job }: { job: LocalStatus['jobs'][string] }) {
 function ThisComputer({ hw, freeGB }: { hw: Hardware; freeGB: number | null }) {
   const gpu = usableGpu(hw);
   const sp = gpu ? gpuSpeed(gpu) : null;
+  if (gpu?.vendor === 'apple')
+    return (
+      <dl className="lm-hw" aria-label="This computer">
+        <div>
+          <dt>Chip</dt>
+          <dd>
+            {gpu.name} <small>· {hw.cpu.threads} cores · ~{Math.round(sp!.bandwidth)} GB/s{sp!.known ? '' : ', estimated'}</small>
+          </dd>
+        </div>
+        <div>
+          <dt>Memory</dt>
+          <dd>
+            <b>{hw.ramGB} GB</b> shared, up to <b>{gpu.vramGB} GB</b> for the graphics <small>({hw.freeRamGB} GB free now)</small>
+          </dd>
+        </div>
+        {freeGB !== null && (
+          <div>
+            <dt>Disk</dt>
+            <dd>{freeGB} GB free</dd>
+          </div>
+        )}
+      </dl>
+    );
   return (
     <dl className="lm-hw" aria-label="This computer">
       <div>
@@ -94,7 +117,7 @@ function RuntimeRow({ name, blurb, rt, job, builds, hw, onInstall, onRemove, onC
 }) {
   const [confirm, setConfirm] = useState(false);
   const gpu = usableGpu(hw);
-  const best = gpu?.vendor === 'nvidia' ? 'cuda' : gpu ? 'vulkan' : 'cpu';
+  const best = gpu?.vendor === 'apple' ? 'metal' : gpu?.vendor === 'nvidia' ? 'cuda' : gpu ? 'vulkan' : 'cpu';
   return (
     <div className="lm-runtime">
       <div>
@@ -115,6 +138,7 @@ function RuntimeRow({ name, blurb, rt, job, builds, hw, onInstall, onRemove, onC
       ) : (
         <>
           {job?.error && <small className="err">{job.error}</small>}
+          {!builds.length && <small className="sub">Not available for this computer yet.</small>}
           {builds
             .filter((b) => b.id !== 'cuda' || gpu?.vendor === 'nvidia')
             .sort((a, b) => Number(b.id === best) - Number(a.id === best))
@@ -132,6 +156,8 @@ function RuntimeRow({ name, blurb, rt, job, builds, hw, onInstall, onRemove, onC
 /** Where memory comes from for a model of this size: the card when it fits there, otherwise card and RAM together. */
 function memoryFor(need: number, hw: Hardware) {
   const gpu = usableGpu(hw);
+  // A Mac has one memory: the graphics' share when it fits there, otherwise all of it.
+  if (gpu?.vendor === 'apple') return need <= gpu.vramGB ? { need, have: gpu.vramGB, label: 'the graphics may use' } : { need, have: hw.ramGB, label: 'of shared memory' };
   if (gpu && need <= gpu.vramGB) return { need, have: gpu.vramGB, label: 'on the graphics card' };
   return { need, have: (gpu?.vramGB ?? 0) + hw.ramGB, label: gpu ? `between the ${gpu.vramGB} GB card and ${hw.ramGB} GB of RAM` : 'of RAM' };
 }
@@ -210,7 +236,7 @@ export function LocalModels() {
         blurb="The engine that runs language models; it splits a model between the graphics card and RAM as needed"
         rt={text.runtime}
         job={status.jobs['text-runtime']}
-        builds={TEXT_RUNTIME.builds}
+        builds={buildsFor(TEXT_RUNTIME.builds, status.platform, status.arch)}
         hw={hw}
         onInstall={(b) => void act('install', 'text-runtime', { build: b })}
         onRemove={() => void act('uninstall', 'text-runtime')}
@@ -276,7 +302,7 @@ export function LocalModels() {
         blurb="The engine that runs the painting models"
         rt={status.runtime}
         job={status.jobs.runtime}
-        builds={RUNTIME.builds}
+        builds={buildsFor(RUNTIME.builds, status.platform, status.arch)}
         hw={hw}
         onInstall={(b) => void act('install', 'runtime', { build: b })}
         onRemove={() => void act('uninstall', 'runtime')}
@@ -304,7 +330,7 @@ export function LocalModels() {
               <Fit
                 verdict={fit.verdict}
                 why={fit.why}
-                memory={gpu ? { need: m.vram, have: gpu.vramGB, label: 'on the graphics card' } : { need: modelBytes(m) / 1024 ** 3, have: hw.ramGB, label: 'of RAM' }}
+                memory={gpu ? { need: m.vram, have: gpu.vramGB, label: gpu.vendor === 'apple' ? 'the graphics may use' : 'on the graphics card' } : { need: modelBytes(m) / 1024 ** 3, have: hw.ramGB, label: 'of RAM' }}
                 speed={`~${duration(fit.seconds)} a painting`}
                 measured={st?.lastSeconds ? `Last painting took ${duration(st.lastSeconds)}` : undefined}
               />

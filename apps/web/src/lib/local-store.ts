@@ -1,12 +1,12 @@
 import 'server-only';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { download } from './download';
 import { hardware } from './hardware';
-import { LOCAL_MODELS, LOCAL_TEXT_MODELS, type Bench, type LocalFile, type RuntimeBuild } from './local-catalog';
+import { buildsFor, LOCAL_MODELS, LOCAL_TEXT_MODELS, type Bench, type LocalFile, type RuntimeBuild } from './local-catalog';
 
 /**
  * Where local models live, and how they get there. Files live in the app's
@@ -121,10 +121,14 @@ export function removeFiles(files: LocalFile[], exceptId: string) {
 
 /* ---------- runtimes ---------- */
 
+/** A runtime's executable file name on this system: "llama-server.exe" on Windows, "llama-server" elsewhere. */
+export const exeName = (bin: string) => (process.platform === 'win32' ? `${bin}.exe` : bin);
+
 /**
- * Unpacks a zip. Windows 10 and later ship bsdtar in System32, which reads zip
- * files; it is called by full path, because another tar on the PATH (Git's GNU
- * tar) reads "C:" as a remote host and cannot unpack zips.
+ * Unpacks a zip or tar.gz. Windows 10 and later ship bsdtar in System32, which
+ * reads both; it is called by full path, because another tar on the PATH (Git's
+ * GNU tar) reads "C:" as a remote host and cannot unpack zips. macOS's tar is
+ * bsdtar too, and keeps the executables' permissions and the libraries' links.
  */
 async function unzip(file: string, dir: string) {
   const tar = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
@@ -151,19 +155,29 @@ function flattenExe(dir: string, exe: string) {
   }
 }
 
-/** The build that suits this computer: CUDA for an NVIDIA card, Vulkan for another card, otherwise the processor. */
-export async function pickBuild(builds: RuntimeBuild[], id?: RuntimeBuild['id']): Promise<RuntimeBuild> {
+/**
+ * The build that suits this computer, among those for its system and
+ * processor: Metal on Apple silicon, CUDA for an NVIDIA card, Vulkan for
+ * another card, otherwise the processor.
+ */
+export async function pickBuild(all: RuntimeBuild[], id?: RuntimeBuild['id']): Promise<RuntimeBuild> {
+  const builds = buildsFor(all, process.platform, process.arch);
   const g = (await hardware()).gpu;
-  const best = g?.vendor === 'nvidia' ? 'cuda' : g && g.vramGB >= 3 ? 'vulkan' : 'cpu';
+  const best = g?.vendor === 'apple' ? 'metal' : g?.vendor === 'nvidia' ? 'cuda' : g && g.vramGB >= 3 ? 'vulkan' : 'cpu';
   const build = builds.find((b) => b.id === id) ?? builds.find((b) => b.id === best) ?? builds[0];
-  if (!build) throw new Error('No runtime build is listed for this computer.');
+  if (!build) throw new Error(`No runtime build is listed for ${process.platform === 'darwin' ? 'this Mac' : 'this computer'} (${process.platform} ${process.arch}).`);
   return build;
 }
 
 /** Downloads and unpacks a runtime build (and its extra archives) into `dir`, then `done` records it. */
-export async function installRuntimeBuild(key: string, dir: string, exe: string, build: RuntimeBuild, done: () => void) {
+export async function installRuntimeBuild(key: string, dir: string, bin: string, build: RuntimeBuild, done: () => void) {
+  const exe = exeName(bin);
   mkdirSync(dir, { recursive: true });
-  const archives = [build, ...(build.extras ?? [])].map((a, i) => ({ url: a.url, bytes: a.bytes, dest: join(dir, `download-${i}.zip`), label: a.url.split('/').pop()! }));
+  const archives = [build, ...(build.extras ?? [])].map((a, i) => {
+    const name = a.url.split('/').pop()!;
+    // Keep the archive's own extension: tar works out the format from the file itself, but a name that matches helps anyone looking.
+    return { url: a.url, bytes: a.bytes, dest: join(dir, `download-${i}${name.endsWith('.tar.gz') ? '.tar.gz' : '.zip'}`), label: name };
+  });
   await runJob(key, archives, async () => {
     for (const a of archives) {
       await unzip(a.dest, dir);
@@ -171,6 +185,7 @@ export async function installRuntimeBuild(key: string, dir: string, exe: string,
     }
     flattenExe(dir, exe);
     if (!existsSync(join(dir, exe))) throw new Error(`The runtime archive had no ${exe}.`);
+    if (process.platform !== 'win32') chmodSync(join(dir, exe), 0o755);
     done();
   });
 }

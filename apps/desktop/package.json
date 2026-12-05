@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "stage": "node scripts/stage-web.mjs",
     "start": "npm run build && electron .",
-    "dist": "npm run build && npm run stage && electron-builder --publish never"
+    "dist": "npm run build && npm run stage && electron-builder --publish never",
+    "dist:mac": "npm run build && npm run stage && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "@types/node": "22.18.0",

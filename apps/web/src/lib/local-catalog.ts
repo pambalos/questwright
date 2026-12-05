@@ -38,13 +38,19 @@ export interface LocalModel {
 }
 
 export interface RuntimeBuild {
-  id: 'cuda' | 'vulkan' | 'cpu';
+  id: 'cuda' | 'vulkan' | 'cpu' | 'metal';
   label: string;
+  /** The system and processor it runs on. */
+  platform: 'win32' | 'darwin';
+  arch: 'x64' | 'arm64';
   url: string;
   bytes: number;
   /** Extra archives unpacked into the same folder (e.g. CUDA runtime libraries). */
   extras?: { url: string; bytes: number }[];
 }
+
+/** The builds of a runtime that run on this system and processor. */
+export const buildsFor = (builds: RuntimeBuild[], platform: string, arch: string) => builds.filter((b) => b.platform === platform && b.arch === arch);
 
 const REL = 'https://github.com/leejet/stable-diffusion.cpp/releases/download/master-959-d637cfb';
 const hf = (repo: string, file: string) => `https://huggingface.co/${repo}/resolve/main/${file}`;
@@ -52,17 +58,21 @@ const hf = (repo: string, file: string) => `https://huggingface.co/${repo}/resol
 export const RUNTIME = {
   name: 'stable-diffusion.cpp',
   version: 'master-959',
-  exe: 'sd-cli.exe',
+  /** The executable, without .exe. */
+  bin: 'sd-cli',
   builds: [
     {
       id: 'cuda',
       label: 'NVIDIA (CUDA)',
+      platform: 'win32',
+      arch: 'x64',
       url: `${REL}/sd-master-d637cfb-bin-win-cuda12-x64.zip`,
       bytes: 338_008_962,
       extras: [{ url: `${REL}/cudart-sd-bin-win-cu12-x64.zip`, bytes: 563_452_046 }],
     },
-    { id: 'vulkan', label: 'Any graphics card (Vulkan)', url: `${REL}/sd-master-d637cfb-bin-win-vulkan-x64.zip`, bytes: 30_139_117 },
-    { id: 'cpu', label: 'Processor only (slow)', url: `${REL}/sd-master-d637cfb-bin-win-cpu-x64.zip`, bytes: 17_558_769 },
+    { id: 'vulkan', label: 'Any graphics card (Vulkan)', platform: 'win32', arch: 'x64', url: `${REL}/sd-master-d637cfb-bin-win-vulkan-x64.zip`, bytes: 30_139_117 },
+    { id: 'cpu', label: 'Processor only (slow)', platform: 'win32', arch: 'x64', url: `${REL}/sd-master-d637cfb-bin-win-cpu-x64.zip`, bytes: 17_558_769 },
+    { id: 'metal', label: 'Apple silicon (Metal)', platform: 'darwin', arch: 'arm64', url: `${REL}/sd-master-d637cfb-bin-Darwin-macOS-26.6.2-arm64.zip`, bytes: 35_183_593 },
   ] as RuntimeBuild[],
 };
 
@@ -221,17 +231,22 @@ const LLAMA_REL = 'https://github.com/ggml-org/llama.cpp/releases/download/b1214
 export const TEXT_RUNTIME = {
   name: 'llama.cpp',
   version: 'b12140',
-  exe: 'llama-server.exe',
+  /** The executable, without .exe. */
+  bin: 'llama-server',
   builds: [
     {
       id: 'cuda',
       label: 'NVIDIA (CUDA)',
+      platform: 'win32',
+      arch: 'x64',
       url: `${LLAMA_REL}/llama-b12140-bin-win-cuda-12.4-x64.zip`,
       bytes: 288_917_712,
       extras: [{ url: `${LLAMA_REL}/cudart-llama-bin-win-cuda-12.4-x64.zip`, bytes: 391_443_627 }],
     },
-    { id: 'vulkan', label: 'Any graphics card (Vulkan)', url: `${LLAMA_REL}/llama-b12140-bin-win-vulkan-x64.zip`, bytes: 37_680_858 },
-    { id: 'cpu', label: 'Processor only', url: `${LLAMA_REL}/llama-b12140-bin-win-cpu-x64.zip`, bytes: 24_731_062 },
+    { id: 'vulkan', label: 'Any graphics card (Vulkan)', platform: 'win32', arch: 'x64', url: `${LLAMA_REL}/llama-b12140-bin-win-vulkan-x64.zip`, bytes: 37_680_858 },
+    { id: 'cpu', label: 'Processor only', platform: 'win32', arch: 'x64', url: `${LLAMA_REL}/llama-b12140-bin-win-cpu-x64.zip`, bytes: 24_731_062 },
+    { id: 'metal', label: 'Apple silicon (Metal)', platform: 'darwin', arch: 'arm64', url: `${LLAMA_REL}/llama-b12140-bin-macos-arm64.tar.gz`, bytes: 16_670_863 },
+    { id: 'cpu', label: 'Intel Mac (processor only)', platform: 'darwin', arch: 'x64', url: `${LLAMA_REL}/llama-b12140-bin-macos-x64.tar.gz`, bytes: 12_409_314 },
   ] as RuntimeBuild[],
 };
 
@@ -338,7 +353,8 @@ export const localTextModel = (id: string | undefined) => LOCAL_TEXT_MODELS.find
 
 /** This computer, as far as the server can tell. */
 export interface Hardware {
-  gpu: { name: string; vendor: 'nvidia' | 'amd' | 'intel' | 'other'; vramGB: number; freeGB?: number } | null;
+  /** On Apple silicon the graphics share system memory: vramGB is the share the graphics may use. */
+  gpu: { name: string; vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'other'; vramGB: number; freeGB?: number } | null;
   ramGB: number;
   freeRamGB: number;
   /** Memory speed in MT/s and the number of sticks, when Windows reports them. */
@@ -360,6 +376,9 @@ export interface LocalStatus {
   /** Local models run only where the app's server runs on the author's computer. */
   available: boolean;
   dir: string;
+  /** The server's system and processor, which decide the runtime builds offered. */
+  platform: string;
+  arch: string;
   runtime: { installed: boolean; build?: RuntimeBuild['id']; version?: string };
   gpu: { name: string; vramGB: number } | null;
   hardware: Hardware;

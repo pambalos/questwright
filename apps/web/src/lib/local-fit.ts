@@ -19,6 +19,17 @@ const GPUS: [RegExp, number, number][] = [
   [/B580/, 456, 13.7], [/B570/, 380, 11], [/A770/, 560, 19.7], [/A750/, 512, 17.2],
 ];
 
+/** Apple silicon: memory bandwidth (GB/s, shared by the graphics and processor) and graphics FP32 TFLOPS. */
+const APPLE: [RegExp, number, number][] = [
+  [/M1 Ultra/, 800, 21], [/M1 Max/, 400, 10.4], [/M1 Pro/, 200, 5.2], [/M1/, 68, 2.6],
+  [/M2 Ultra/, 800, 27.2], [/M2 Max/, 400, 13.6], [/M2 Pro/, 200, 6.8], [/M2/, 100, 3.6],
+  [/M3 Ultra/, 819, 28.4], [/M3 Max/, 400, 16.4], [/M3 Pro/, 150, 7.4], [/M3/, 100, 4.1],
+  [/M4 Max/, 546, 18.4], [/M4 Pro/, 273, 9.2], [/M4/, 120, 4.3],
+  [/M5/, 153, 5.7],
+  // Chips newer than this table: guessed from their tier.
+  [/Ultra/, 800, 28], [/Max/, 500, 18], [/Pro/, 250, 9],
+];
+
 export interface GpuSpeed {
   bandwidth: number;
   tflops: number;
@@ -27,6 +38,12 @@ export interface GpuSpeed {
 }
 
 export function gpuSpeed(gpu: NonNullable<Hardware['gpu']>): GpuSpeed {
+  if (gpu.vendor === 'apple') {
+    // A tier-only match (a chip newer than the table) is a guess.
+    const i = APPLE.findIndex(([re]) => re.test(gpu.name));
+    const row = APPLE[i];
+    return row ? { bandwidth: row[1], tflops: row[2], known: i < APPLE.length - 3 } : { bandwidth: 120, tflops: 4.5, known: false };
+  }
   const row = GPUS.find(([re]) => re.test(gpu.name));
   // Laptop parts run the same chip slower.
   const laptop = /laptop|mobile|max-q/i.test(gpu.name) ? 0.7 : 1;
@@ -36,6 +53,8 @@ export function gpuSpeed(gpu: NonNullable<Hardware['gpu']>): GpuSpeed {
 
 /** System memory bandwidth in GB/s: two channels at most on a desktop, 8 bytes per transfer. */
 export function ramBandwidth(hw: Hardware): number {
+  // Apple silicon's processor shares the chip's memory, though it cannot use all of its bandwidth.
+  if (hw.gpu?.vendor === 'apple') return gpuSpeed(hw.gpu).bandwidth * 0.7;
   if (!hw.ram?.mts) return hw.ram?.kind === 'DDR5' ? 70 : 40;
   return (hw.ram.mts * 8 * Math.min(2, Math.max(1, hw.ram.sticks))) / 1000;
 }
@@ -69,6 +88,8 @@ const GB = 1024 ** 3;
 const GPU_MARGIN = 1.5;
 /** Kept free in RAM for Windows, the app and the book. */
 const RAM_MARGIN = 6;
+/** macOS compresses memory and needs less held back, which matters most on 8 and 16 GB Macs. */
+const ramMargin = (hw: Hardware) => (hw.gpu?.vendor === 'apple' ? Math.min(RAM_MARGIN, Math.max(3, hw.ramGB * 0.2)) : RAM_MARGIN);
 
 function verdictOf(tps: number): Verdict {
   return tps >= 25 ? 'great' : tps >= 10 ? 'good' : tps >= 4 ? 'slow' : 'too-slow';
@@ -84,7 +105,8 @@ export function textFit(m: LocalTextModel, hw: Hardware, ctx = TEXT_CONTEXT, mea
   const active = weights * (m.activeB / m.paramsB);
   const gpu = usableGpu(hw);
   const ramBw = ramBandwidth(hw) * 0.5;
-  const ramFree = hw.ramGB - RAM_MARGIN;
+  const margin = ramMargin(hw);
+  const ramFree = hw.ramGB - margin;
   // Quantised matrix maths on a desktop core, with AVX2: about 150 GFLOPS a thread at best.
   const cpuTflops = Math.max(0.4, hw.cpu.threads * 0.15);
 
@@ -96,10 +118,10 @@ export function textFit(m: LocalTextModel, hw: Hardware, ctx = TEXT_CONTEXT, mea
 
   if (gpu) {
     const sp = gpuSpeed(gpu);
-    const eff = gpu.vendor === 'nvidia' ? 0.65 : 0.5;
+    const eff = gpu.vendor === 'nvidia' ? 0.65 : gpu.vendor === 'apple' ? 0.7 : 0.5;
     const budget = gpu.vramGB - GPU_MARGIN;
     const gpuBw = sp.bandwidth * eff;
-    pps = (sp.tflops * 1e12 * (gpu.vendor === 'nvidia' ? 0.5 : 0.3)) / (2 * m.activeB * 1e9);
+    pps = (sp.tflops * 1e12 * (gpu.vendor === 'nvidia' ? 0.5 : gpu.vendor === 'apple' ? 0.4 : 0.3)) / (2 * m.activeB * 1e9);
     if (needGB <= budget) {
       placement = 'gpu';
       onGpu = 1;
@@ -131,11 +153,24 @@ export function textFit(m: LocalTextModel, hw: Hardware, ctx = TEXT_CONTEXT, mea
 
   // Each token also pays a fixed cost to launch its work, whatever the size.
   const tps = measuredTps && measuredTps > 0 ? measuredTps : 1 / (secPerToken + (gpu ? 0.0025 : 0.004));
+  const apple = gpu?.vendor === 'apple';
   // Weights left in RAM cross to the card for each 512-token chunk of a long prompt, at roughly PCIe 4 speed.
-  if (gpu && inRam > 0) pps = Math.min(pps, (512 * 20) / inRam);
+  // Apple silicon has one memory for both, so nothing crosses.
+  if (gpu && !apple && inRam > 0) pps = Math.min(pps, (512 * 20) / inRam);
   const batchSeconds = 9000 / pps + 1500 / tps;
-  const where = placement === 'gpu' ? `all on the ${gpu?.name.replace(/NVIDIA GeForce |AMD Radeon /, '')}` : placement === 'split' ? `${Math.round(onGpu * 100)}% on the graphics card, the rest in RAM` : 'on the processor';
-  if (inRam > ramFree) return { needGB, placement, onGpu, tps, pps, batchSeconds, verdict: 'no-fit', why: `Needs ${Math.ceil(inRam + RAM_MARGIN)} GB of RAM with its share off the card; this computer has ${Math.round(hw.ramGB)} GB.` };
+  const where =
+    placement === 'gpu'
+      ? `all on the ${gpu?.name.replace(/NVIDIA GeForce |AMD Radeon /, '')}${apple ? ' graphics' : ''}`
+      : placement === 'split'
+        ? `${Math.round(onGpu * 100)}% on the graphics${apple ? ', the rest on the processor' : ' card, the rest in RAM'}`
+        : 'on the processor';
+  // On a Mac the whole model shares the one memory; elsewhere only the part off the card needs RAM.
+  const inMemory = apple ? needGB : inRam;
+  if (inMemory > ramFree)
+    return {
+      needGB, placement, onGpu, tps, pps, batchSeconds, verdict: 'no-fit',
+      why: apple ? `Needs ${Math.ceil(needGB + margin)} GB of memory; this Mac has ${Math.round(hw.ramGB)} GB.` : `Needs ${Math.ceil(inRam + margin)} GB of RAM with its share off the card; this computer has ${Math.round(hw.ramGB)} GB.`,
+    };
   const verdict = verdictOf(tps);
   return { needGB, placement, onGpu, tps, pps, batchSeconds, verdict, why: `Runs ${where}.` };
 }
@@ -158,6 +193,13 @@ export function imageFit(m: LocalModel, hw: Hardware): ImageFit {
     return { seconds, verdict: seconds < 120 ? 'slow' : 'too-slow', why: 'No graphics card found: it paints on the processor.' };
   }
   const sp = gpuSpeed(gpu);
+  if (gpu.vendor === 'apple') {
+    // One memory for everything, so the whole model has to fit in what the graphics may use; Metal paints at about half CUDA's pace for its arithmetic.
+    const seconds = 10 + (m.defaults.steps * m.paramsB * 6) / (sp.tflops * 0.5);
+    if (Math.max(m.vram, total) > gpu.vramGB) return { seconds, verdict: 'no-fit', why: `Wants about ${Math.ceil(Math.max(m.vram, total))} GB for the graphics; this Mac lets them use ${gpu.vramGB} GB of its ${hw.ramGB} GB.` };
+    const verdict: Verdict = seconds <= 25 ? 'great' : seconds <= 60 ? 'good' : seconds <= 180 ? 'slow' : 'too-slow';
+    return { seconds, verdict, why: `Fits in the ${gpu.vramGB} GB the graphics may use.` };
+  }
   const short = m.vram > gpu.vramGB;
   const seconds = 8 + ((m.defaults.steps * m.paramsB * 6) / (sp.tflops * (gpu.vendor === 'nvidia' ? 1 : 0.7))) * (short ? 1.8 : 1);
   if (m.vram > gpu.vramGB * 2 || total + RAM_MARGIN > hw.ramGB + gpu.vramGB) return { seconds, verdict: 'no-fit', why: `Wants ${m.vram} GB of graphics memory; this card has ${gpu.vramGB} GB.` };

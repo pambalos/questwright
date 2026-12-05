@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { localTextModel, TEXT_CONTEXT, TEXT_RUNTIME, type LocalTextModel, type RuntimeBuild } from './local-catalog';
-import { cancelJob, filePath, installFiles, installRuntimeBuild, manifest, pickBuild, removeFiles, root, updateManifest } from './local-store';
+import { cancelJob, exeName, filePath, installFiles, installRuntimeBuild, manifest, pickBuild, removeFiles, root, updateManifest } from './local-store';
 
 /**
  * Local text models: llama.cpp's llama-server, started on demand with the
@@ -21,7 +21,7 @@ export const textRuntimeDir = () => join(root(), 'llama');
 
 export async function installTextRuntime(buildId?: RuntimeBuild['id']) {
   const build = await pickBuild(TEXT_RUNTIME.builds, buildId);
-  await installRuntimeBuild('text-runtime', textRuntimeDir(), TEXT_RUNTIME.exe, build, () => updateManifest((m) => void (m.textRuntime = { build: build.id, version: TEXT_RUNTIME.version })));
+  await installRuntimeBuild('text-runtime', textRuntimeDir(), TEXT_RUNTIME.bin, build, () => updateManifest((m) => void (m.textRuntime = { build: build.id, version: TEXT_RUNTIME.version })));
 }
 
 export async function uninstallTextRuntime() {
@@ -58,7 +58,7 @@ export function chooseTextModel(id: string | null) {
 function textModelReady(id: string): boolean {
   const m = manifest();
   const tm = localTextModel(id);
-  return Boolean(tm && m.textModels?.[id] && m.textRuntime && existsSync(filePath(tm.file)) && existsSync(join(textRuntimeDir(), TEXT_RUNTIME.exe)));
+  return Boolean(tm && m.textModels?.[id] && m.textRuntime && existsSync(filePath(tm.file)) && existsSync(join(textRuntimeDir(), exeName(TEXT_RUNTIME.bin))));
 }
 
 /** The local model reading the book, when one is chosen and ready. Read on each request, so choosing one takes effect at once. */
@@ -124,7 +124,7 @@ async function ensureServer(tm: LocalTextModel): Promise<number> {
       '--no-webui',
       '--sleep-idle-seconds', '600',
     ];
-    const child = spawn(join(textRuntimeDir(), TEXT_RUNTIME.exe), args, { cwd: textRuntimeDir(), windowsHide: true });
+    const child = spawn(join(textRuntimeDir(), exeName(TEXT_RUNTIME.bin)), args, { cwd: textRuntimeDir(), windowsHide: true });
     const log: string[] = [];
     const keep = (d: Buffer) => {
       log.push(String(d));

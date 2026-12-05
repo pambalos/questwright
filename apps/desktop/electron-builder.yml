@@ -15,9 +15,21 @@ asar: true
 publish: null
 mac:
   category: public.app-category.productivity
+  # Separate Apple silicon and Intel builds keep each download half the size of a universal one.
   target:
-    - dmg
-    - zip
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  # Required for notarization. Signing uses the "Developer ID Application" certificate in the
+  # keychain; notarization runs when APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID are set.
+  # For an unsigned test build: CSC_IDENTITY_AUTO_DISCOVERY=false npm run desktop:dist:mac
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+dmg:
+  title: Questwright ${version}
 win:
   target:
     - nsis

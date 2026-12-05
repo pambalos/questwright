@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Aspect } from '@questwright/engine';
 import { hardware } from './hardware';
 import { localModel, LOCAL_MODELS, LOCAL_TEXT_MODELS, RUNTIME, TEXT_RUNTIME, type LocalFile, type LocalModel, type LocalStatus, type RuntimeBuild } from './local-catalog';
-import { cancelJob, filePath, freeDiskGB, installFiles, installRuntimeBuild, jobList, localAvailable, manifest, onDisk, pickBuild, removeFiles, root, updateManifest } from './local-store';
+import { cancelJob, exeName, filePath, freeDiskGB, installFiles, installRuntimeBuild, jobList, localAvailable, manifest, onDisk, pickBuild, removeFiles, root, updateManifest } from './local-store';
 import { loadedTextModel, onCard, stopTextServer, textRuntimeDir } from './local-text';
 
 /**
@@ -27,11 +27,13 @@ export async function localStatus(): Promise<LocalStatus> {
     models[lm.id] = { installed: Boolean(m.models[lm.id]) && lm.files.every((f) => existsSync(filePath(f))), bytesOnDisk: lm.files.reduce((n, f) => n + onDisk(f), 0), lastSeconds: m.models[lm.id]?.lastSeconds };
   const textModels: LocalStatus['text']['models'] = {};
   for (const tm of LOCAL_TEXT_MODELS) textModels[tm.id] = { installed: Boolean(m.textModels?.[tm.id]) && existsSync(filePath(tm.file)), bytesOnDisk: onDisk(tm.file), bench: m.textModels?.[tm.id]?.bench };
-  const textRuntime = { installed: Boolean(m.textRuntime) && existsSync(join(textRuntimeDir(), TEXT_RUNTIME.exe)), build: m.textRuntime?.build, version: m.textRuntime?.version };
+  const textRuntime = { installed: Boolean(m.textRuntime) && existsSync(join(textRuntimeDir(), exeName(TEXT_RUNTIME.bin))), build: m.textRuntime?.build, version: m.textRuntime?.version };
   return {
     available: localAvailable(),
     dir: root(),
-    runtime: { installed: Boolean(m.runtime) && existsSync(join(runtimeDir(), RUNTIME.exe)), build: m.runtime?.build, version: m.runtime?.version },
+    platform: process.platform,
+    arch: process.arch,
+    runtime: { installed: Boolean(m.runtime) && existsSync(join(runtimeDir(), exeName(RUNTIME.bin))), build: m.runtime?.build, version: m.runtime?.version },
     gpu: hw.gpu && hw.gpu.vendor === 'nvidia' ? { name: hw.gpu.name, vramGB: hw.gpu.vramGB } : null,
     hardware: hw,
     freeGB: freeDiskGB(),
@@ -50,7 +52,7 @@ export async function localStatus(): Promise<LocalStatus> {
 /** Installs the painting runtime build that suits this computer. */
 export async function installRuntime(buildId?: RuntimeBuild['id']) {
   const build = await pickBuild(RUNTIME.builds, buildId);
-  await installRuntimeBuild('runtime', runtimeDir(), RUNTIME.exe, build, () => updateManifest((m) => void (m.runtime = { build: build.id, version: RUNTIME.version })));
+  await installRuntimeBuild('runtime', runtimeDir(), RUNTIME.bin, build, () => updateManifest((m) => void (m.runtime = { build: build.id, version: RUNTIME.version })));
 }
 
 export function uninstallRuntime() {
@@ -142,7 +144,7 @@ async function paint(lm: LocalModel, id: string, job: { prompt: string; negative
     }
     const log: string[] = [];
     const code = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(join(runtimeDir(), RUNTIME.exe), args, { cwd: runtimeDir(), windowsHide: true });
+      const child = spawn(join(runtimeDir(), exeName(RUNTIME.bin)), args, { cwd: runtimeDir(), windowsHide: true });
       const keep = (d: Buffer) => {
         log.push(String(d));
         if (log.length > 200) log.splice(0, log.length - 200);
