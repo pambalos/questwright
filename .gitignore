@@ -6,3 +6,6 @@ out
 *.tsbuildinfo
 .vercel
 coverage
+
+# Desktop app project metadata
+.aidesktop/
