@@ -3,6 +3,7 @@
 import { describeChange, flatten, fold, memoryFor, summarizeSheet } from '@questwright/engine';
 import { useEffect } from 'react';
 import type { ImageProvider } from './image-providers';
+import { desktop } from './desktop';
 import { fetchLocal } from './illustrator';
 import { useStudio, type AiBackend, type StudioState } from './store';
 
@@ -217,6 +218,8 @@ export function useAiStatus() {
 /** Asks the server which model reads the book now; again after the author picks a local one. */
 export async function checkAi(code = useStudio.getState().accessCode, live: () => boolean = () => true) {
   const { setAiStatus, setImageKeys } = useStudio.getState();
+  // The ElevenLabs key is held by the desktop app itself, not the server.
+  void desktop()?.hasVoiceKey?.().then((has) => live() && useStudio.getState().setVoiceKey(has), () => undefined);
   try {
     const r = await fetch('/api/status', { headers: { 'x-qw-access': code } });
     const d = (await r.json()) as { ai: boolean; locked: boolean; backend: AiBackend['kind'] | null; plan: string | null; model?: string; modelName?: string; cliSignedOut?: boolean; images?: Record<ImageProvider, boolean> };
