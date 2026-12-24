@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "npm run dev -w @questwright/web",
     "build": "npm run build -w @questwright/web",
-    "test": "npm test -w @questwright/engine",
+    "test": "npm test -w @questwright/engine && npm test -w @questwright/desktop",
     "typecheck": "npm run typecheck -w @questwright/engine && npm run typecheck -w @questwright/web && npm run typecheck -w @questwright/desktop",
     "lint": "npm run lint -w @questwright/web",
     "desktop:stage": "npm run build -w @questwright/web && npm run stage -w @questwright/desktop",

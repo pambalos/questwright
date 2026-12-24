@@ -431,6 +431,8 @@ kbd { font: 11.5px ui-monospace, monospace; background: var(--hud-3); border: 1p
 .cx-write { display: flex; align-items: center; gap: 12px; margin: 14px 0 4px; }
 .cx-write button { background: linear-gradient(#2a2418, #17140d); border: 1px solid var(--gold); color: var(--gold); padding: 6px 14px; font: 13px var(--f-display); letter-spacing: .06em; }
 .cx-write button:disabled { opacity: .6; }
+.cx-write button.cx-read.off { opacity: .55; border-style: dashed; }
+.cx-write button.cx-read[aria-pressed="true"] { background: var(--gold); color: #17140d; }
 .cx-section { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
 .cx-section h4 { margin: 0; font: 600 11.5px var(--f-ui); letter-spacing: .14em; text-transform: uppercase; color: #b8b0a0; }
 .cx-traits { display: flex; flex-wrap: wrap; gap: 6px; }

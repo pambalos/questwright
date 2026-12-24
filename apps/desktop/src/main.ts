@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { delimiter, dirname, join } from 'node:path';
 import { format } from 'node:util';
+import { speak, speechJob, SpeechError } from './elevenlabs';
 
 /**
  * Questwright desktop: runs the web app's own server privately on this machine
@@ -43,6 +44,8 @@ interface Settings {
   apiKey?: { encrypted: boolean; value: string };
   /** Keys for the image services that paint illustrations, stored the same way. */
   imageKeys?: Partial<Record<ImageService, { encrypted: boolean; value: string }>>;
+  /** The ElevenLabs key for reading codex entries aloud, stored the same way. Only this process reads it; the server never gets it. */
+  voiceKey?: { encrypted: boolean; value: string };
 }
 
 const IMAGE_ENV = { gemini: 'GEMINI_API_KEY', openai: 'OPENAI_API_KEY', flux: 'BFL_API_KEY' } as const;
@@ -100,6 +103,15 @@ function storeImageKey(service: ImageService, key: string | null) {
   if (!key) delete keys[service];
   else keys[service] = seal(key);
   s.imageKeys = keys;
+  writeSettings(s);
+}
+
+const voiceKey = () => unseal(readSettings().voiceKey);
+
+function storeVoiceKey(key: string | null) {
+  const s = readSettings();
+  if (!key) delete s.voiceKey;
+  else s.voiceKey = seal(key);
   writeSettings(s);
 }
 
@@ -280,6 +292,30 @@ ipcMain.handle('qw:setImageKey', async (_e, service: unknown, key: unknown) => {
   await startServer();
   return true;
 });
+/* ---------- Reading aloud with ElevenLabs ---------- */
+
+ipcMain.handle('qw:hasVoiceKey', () => Boolean(voiceKey()));
+// No server restart: the key is used here, not by the server.
+ipcMain.handle('qw:setVoiceKey', (_e, key: unknown) => {
+  if (key !== null && (typeof key !== 'string' || !/^\S{10,400}$/.test(key))) throw new Error('That does not look like an API key.');
+  storeVoiceKey(key as string | null);
+  return true;
+});
+ipcMain.handle('qw:narrate', async (_e, text: unknown, voice: unknown, model: unknown) => {
+  const job = speechJob(text, voice, model);
+  const key = voiceKey();
+  if (!key) throw new Error('Add an ElevenLabs key in Settings → API keys to read entries aloud.');
+  log(`narrating ${job.text.length} characters with voice ${job.voice}`);
+  try {
+    return await speak(key, job, net.fetch as unknown as typeof fetch);
+  } catch (e) {
+    if (e instanceof SpeechError) throw new Error(e.message);
+    if (e instanceof Error && e.name === 'TimeoutError') throw new Error('ElevenLabs took too long.');
+    log('narration failed:', e);
+    throw new Error('Could not reach ElevenLabs.');
+  }
+});
+
 /* ---------- Questwright Studio (the Unreal character creator in /studio) ---------- */
 
 let studio: ChildProcess | null = null;
