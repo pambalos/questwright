@@ -1,6 +1,6 @@
 'use client';
 
-import { codexPrompt, label, memoryCount, type CompendiumEntry, type LoreCategory, type PlacedParagraph, type WorldState, cardable } from '@questwright/engine';
+import { codexPrompt, label, memoryCount, narrationText, type CompendiumEntry, type LoreCategory, type PlacedParagraph, type WorldState, cardable } from '@questwright/engine';
 import { useEffect, useMemo, useState } from 'react';
 import { Figure2D } from '@/figure/Figure2D';
 import { gearFor } from '@/figure/gear';
@@ -8,6 +8,7 @@ import { lookOf } from '@/figure/look';
 import { CharacterModel } from '@/figure/vrm/CharacterModel';
 import { artTargets, iconKey, type ArtType } from '@/lib/illustrator';
 import { ArtStatus } from './ArtStatus';
+import { ReadAloud } from './ReadAloud';
 import { useStudio } from '@/lib/store';
 import { LoreFacts, LoreNote } from './Compendium';
 import { Painted, PaintingPanel } from './Painting';
@@ -260,6 +261,7 @@ export function Codex({ state, flat, docked }: { state: WorldState; flat: Placed
                     {writing ? 'Writing…' : page ? (fresh > 0 ? `Rewrite · ${fresh} new ${fresh === 1 ? 'memory' : 'memories'}` : 'Rewrite') : 'Write entry'}
                   </button>
                 )}
+                {paragraphs.length > 0 && <ReadAloud entryKey={entry.key} text={narrationText(entry.name, paragraphs)} />}
                 {!page && paragraphs.length > 0 && <span className="cx-muted">Drafted from the facts so far.</span>}
               </div>
               {entry.traits.length > 0 && (

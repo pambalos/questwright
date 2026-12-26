@@ -1,4 +1,5 @@
 import type { ArtStyleKey, IllustrationSet } from './art';
+import type { Narration } from './narration';
 import type { LearnedPattern } from './patterns';
 import type { GameCard } from './cards';
 import type { Narrative } from './narrative';
@@ -138,6 +139,8 @@ export interface Project {
   codex?: Record<string, { text: string; from: number }>;
   /** Painted illustrations, by entry key: every version, and the one the author approved. */
   illustrations?: Record<string, IllustrationSet>;
+  /** Codex entries read aloud, by entry key: the current reading (its audio is kept outside the project). */
+  narrations?: Record<string, Narration>;
   /** Images (illustration ids) every new painting should match in style. */
   styleRefs?: string[];
   /** System message formats the author taught the parser. */

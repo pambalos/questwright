@@ -22,6 +22,7 @@ import {
   type ChapterStory,
   type GameCard,
   type Narrative,
+  type Narration,
   type Illustration,
   type LearnedPattern,
   type Look,
@@ -73,6 +74,8 @@ interface SavedBook {
 const bookKey = (id: string) => `questwright:book:${id}`;
 /** Where a painting's image is kept: images are too large to live in the book's save. */
 export const imageKey = (id: string) => `questwright:img:${id}`;
+/** Where a reading's audio is kept, for the same reason. */
+export const audioKey = (id: string) => `questwright:audio:${id}`;
 const metaOf = (p: Project): BookMeta => ({ id: p.id, title: p.title, updatedAt: Date.now() });
 
 interface Persisted {
@@ -160,6 +163,8 @@ export interface StudioState extends Persisted {
   codexOpen: string | null;
   /** Which image services the server has a key for. */
   imageKeys: Record<ImageProvider, boolean>;
+  /** Whether the desktop app has an ElevenLabs key, for reading codex entries aloud. */
+  voiceKey: boolean;
   /** Local models ready to paint with (installed, with the runtime). */
   localReady: string[];
   /** Entry keys being painted now. */
@@ -226,6 +231,9 @@ export interface StudioState extends Persisted {
   setCodexOpen(key: string | null): void;
   setImageSettings(patch: Partial<ImageSettings>): void;
   setImageKeys(keys: Record<ImageProvider, boolean>): void;
+  setVoiceKey(has: boolean): void;
+  /** Keeps a new reading of a codex entry; the one it replaces, and its audio, are dropped. */
+  addNarration(key: string, n: Narration): void;
   setLocalReady(ids: string[]): void;
   setPainting(keys: string[]): void;
   logPaintJob(job: PaintJob): void;
@@ -376,6 +384,7 @@ export const useStudio = create<StudioState>()(
         images: { provider: 'gemini', quality: 'final', auto: false, monthlyCap: 10 },
         imageSpend: { month: thisMonth(), usd: 0 },
         imageKeys: { gemini: false, openai: false, flux: false },
+        voiceKey: false,
         localReady: [],
         painting: [],
         paintLog: [],
@@ -585,6 +594,16 @@ export const useStudio = create<StudioState>()(
         },
         setImageKeys(imageKeys) {
           set({ imageKeys });
+        },
+        setVoiceKey(voiceKey) {
+          set({ voiceKey });
+        },
+        addNarration(key, n) {
+          const project = structuredClone(get().project);
+          const old = project.narrations?.[key];
+          project.narrations = { ...project.narrations, [key]: n };
+          set({ project });
+          if (old && old.id !== n.id) void idbDelete(audioKey(old.id)).catch(() => undefined);
         },
         setLocalReady(localReady) {
           set({ localReady });
@@ -809,6 +828,7 @@ export const useStudio = create<StudioState>()(
           set({ books: get().books.filter((b) => b.id !== id) });
           const saved = await idbGet<SavedBook>(bookKey(id)).catch(() => undefined);
           for (const ill of Object.values(saved?.project.illustrations ?? {}).flatMap((x) => x.versions)) void idbDelete(imageKey(ill.id)).catch(() => undefined);
+          for (const n of Object.values(saved?.project.narrations ?? {})) void idbDelete(audioKey(n.id)).catch(() => undefined);
           await idbDelete(bookKey(id)).catch(() => undefined);
         },
         toast(t) {

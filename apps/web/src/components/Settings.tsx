@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element -- paintings are local blob: URLs, which next/image cannot optimise */
 
 import { ART_STYLE_KEYS, ART_STYLES, fold, type ArtStyle, type RenderStyle } from '@questwright/engine';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Figure2D } from '@/figure/Figure2D';
 import { defaultLook, lookOf, STYLE_LABEL } from '@/figure/look';
 import { desktop } from '@/lib/desktop';
@@ -170,12 +170,15 @@ function Illustrations() {
 function ApiKeys() {
   const imageKeys = useStudio((s) => s.imageKeys);
   const aiBackend = useStudio((s) => s.aiBackend);
-  const [editing, setEditing] = useState<ImageProvider | 'anthropic' | null>(null);
-  const rows: { id: ImageProvider | 'anthropic'; name: string; use: string; env: string; has: boolean }[] = [
+  const voiceKey = useStudio((s) => s.voiceKey);
+  const [editing, setEditing] = useState<ImageProvider | 'anthropic' | 'elevenlabs' | null>(null);
+  const app = Boolean(desktop());
+  const rows: { id: ImageProvider | 'anthropic' | 'elevenlabs'; name: string; use: string; env: string; has: boolean }[] = [
     { id: 'anthropic', name: 'Anthropic', use: 'AI reading, codex entries and painting briefs. Optional: without it, your Claude subscription is used through Claude Code.', env: 'ANTHROPIC_API_KEY', has: aiBackend?.kind === 'api' },
     ...PROVIDER_IDS.map((id) => ({ id, name: PROVIDERS[id].company, use: `Paints illustrations with ${PROVIDERS[id].label}.`, env: PROVIDERS[id].env, has: imageKeys[id] })),
+    // Kept by the desktop app itself, so there is no server variable for it.
+    ...(app ? [{ id: 'elevenlabs' as const, name: 'ElevenLabs', use: 'Reads codex entries aloud in a narrator voice. Each entry is voiced once and kept until it changes.', env: '', has: voiceKey }] : []),
   ];
-  const app = Boolean(desktop());
   return (
     <section>
       <h3>API keys</h3>
@@ -211,6 +214,9 @@ function ModelsInUse() {
   const aiBackend = useStudio((s) => s.aiBackend);
   const painter = usePainter();
   const made = useStudio((s) => s.project.illustrations);
+  const voiceKey = useStudio((s) => s.voiceKey);
+  const [app, setApp] = useState(false);
+  useEffect(() => setApp(Boolean(desktop()?.narrate)), []);
   const claude =
     aiStatus === 'on' && aiBackend
       ? aiBackend.kind === 'local'
@@ -226,6 +232,7 @@ function ModelsInUse() {
     ['Painting briefs', claude, 'Off: the notes are sent as they are'],
     ['Paintings and portraits', painter.ready ? paints : null, painter.hint],
     ['Skill and talent icons', painter.ready ? paints : null, painter.hint],
+    ['Reading entries aloud', app && voiceKey ? 'ElevenLabs · narrator voice, billed by the character' : null, app ? 'Add an ElevenLabs key below' : 'Desktop app only'],
   ];
   return (
     <section>
